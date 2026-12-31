@@ -2,7 +2,7 @@
 
 # 🔍 Link & Bug Checker (PRO)
 
-**Saytlar va lokal papkalardagi 404 xatolar, singan havolalar hamda rasmlarni real tekshiruvchi ON/OFF skaner.**
+**Saytlar va lokal papkalardagi 404 xatolar, singan havolalar hamda rasmlarni real tekshiruvchi ON/OFF skaner.***
 
 [![Python](https://img.shields.io/badge/Python-3.x-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
