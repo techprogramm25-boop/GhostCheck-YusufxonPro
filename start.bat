@@ -35,15 +35,18 @@ echo   2 - English (ENG)
 echo ========================================
 set /p LANG_CHOICE="Tilni tanlang / Select language [1/2]: "
 
+rem Tilni state.json ga saqlash va 3s fullscreen salom chiqarish
+%PY_CMD% checker.py --lang "%LANG_CHOICE%" --check-state >nul 2>nul
+%PY_CMD% splash.py --mode on --lang "%LANG_CHOICE%"
+
 echo.
 echo   1 - Konsol skaner
 echo   2 - Animated Steve/Meme personaj (ekranda)
 set /p MODE_CHOICE="Rejim [1/2]: "
 
 if "%MODE_CHOICE%"=="2" (
-    %PY_CMD% checker.py --lang "%LANG_CHOICE%" --check-state >nul 2>nul
     set "PYW_CMD=%PY_CMD:python=pythonw%"
-    start "" /b %PYW_CMD% mascot.py >nul 2>&1
+    start "" %PYW_CMD% mascot.py
     exit /b 0
 )
 
