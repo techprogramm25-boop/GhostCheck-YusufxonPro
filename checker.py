@@ -1,10 +1,10 @@
+import json
 import os
 import re
 import sys
-import json
+import urllib.error
 import urllib.parse
 import urllib.request
-import urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 import tkinter as tk
@@ -13,52 +13,49 @@ from tkinter import filedialog
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(BASE_DIR, "state.json")
 
+REAL_BROKEN_CODES = {404, 410, 500, 502, 503, 504}
+BOT_BLOCK_CODES = {401, 403, 405, 429, 999}
+
 MESSAGES = {
     "uz": {
         "enabled": "[ON] Plagin yoqildi.",
         "disabled": "[OFF] Plagin ochirildi.",
         "select_folder": "Tekshiriladigan papkani tanlang",
-        "no_folder": "Papka tanlanmadi. Jarayon bekor qilindi.",
-        "ok": "OK: {target} — real xato topilmadi.",
-        "found": "Xato topildi ({count} ta). Hisobot: {path}",
+        "no_folder": "Papka tanlanmadi.",
+        "ok": "OK: {target} — haqiqiy xato topilmadi (hisobot yozilmadi).",
+        "found": "HAQIQIY XATO: {count} ta. Hisobot: {path}",
         "notif_title": "Link & Bug Checker",
-        "notif_body": "{count} ta xato topildi. 'xatoalar' papkasini tekshiring.",
-        "report_header": "LINK & BUG CHECKER HISOBOTI",
+        "notif_body": "{count} ta haqiqiy xato topildi. 'xatoalar' papkasini koring.",
+        "header": "ANIQ TEKSHIRUV HISOBOTI (UZ)",
         "target": "Obyekt",
         "time": "Vaqt",
-        "total_issues": "Jami xatolar",
-        "issues_title": "Topilgan muammolar:",
-        "err_connect": "Saytga ulanib bolmadi: {url} ({err})",
-        "err_http": "HTTP {code}: {url}",
-        "err_invalid_link": "Bosh yoki yaroqsiz havola: {val}",
-        "err_empty_img": "Manbasiz rasm (src bosh)",
-        "err_check": "[{kind}] HTTP {code}: {url}",
-        "err_net": "[{kind}] Tekshiruv xatosi: {url} ({err})",
-        "err_local_img": "{file} -> lokal rasm topilmadi: {img}",
-        "err_local_empty_img": "{file} -> manbasiz rasm",
+        "errors": "Haqiqiy xatolar",
+        "warnings": "Bot himoyasi / ogohlantirishlar (xato emas)",
+        "err_page": "[PAGE] HTTP {code}: {url}",
+        "err_net_page": "[PAGE] Saytga ulanib bolmadi: {url} ({err})",
+        "err_broken": "[{kind}] HTTP {code}: {url}",
+        "err_local_img": "[IMG] {file} -> lokal fayl topilmadi: {img}",
+        "warn_bot": "[{kind}] Himoya/cheklov (HTTP {code}): {url}",
     },
     "en": {
         "enabled": "[ON] Plugin enabled.",
         "disabled": "[OFF] Plugin disabled.",
         "select_folder": "Select a folder to scan",
-        "no_folder": "No folder selected. Cancelled.",
-        "ok": "OK: {target} — no real issues found.",
-        "found": "Issues found ({count}). Report: {path}",
+        "no_folder": "No folder selected.",
+        "ok": "OK: {target} — no real errors found (no report written).",
+        "found": "REAL ERRORS: {count}. Report: {path}",
         "notif_title": "Link & Bug Checker",
-        "notif_body": "{count} issues found. Check the 'xatoalar' folder.",
-        "report_header": "LINK & BUG CHECKER REPORT",
+        "notif_body": "{count} real errors found. Check 'xatoalar'.",
+        "header": "VERIFIED CHECK REPORT (EN)",
         "target": "Target",
         "time": "Timestamp",
-        "total_issues": "Total issues",
-        "issues_title": "Detected issues:",
-        "err_connect": "Failed to connect: {url} ({err})",
-        "err_http": "HTTP {code}: {url}",
-        "err_invalid_link": "Empty or invalid link: {val}",
-        "err_empty_img": "Image missing src attribute",
-        "err_check": "[{kind}] HTTP {code}: {url}",
-        "err_net": "[{kind}] Check error: {url} ({err})",
-        "err_local_img": "{file} -> missing local image: {img}",
-        "err_local_empty_img": "{file} -> image missing src",
+        "errors": "Real errors",
+        "warnings": "Bot protection / warnings (not errors)",
+        "err_page": "[PAGE] HTTP {code}: {url}",
+        "err_net_page": "[PAGE] Connection failed: {url} ({err})",
+        "err_broken": "[{kind}] HTTP {code}: {url}",
+        "err_local_img": "[IMG] {file} -> missing local file: {img}",
+        "warn_bot": "[{kind}] Protected/rate-limited (HTTP {code}): {url}",
     },
 }
 
@@ -108,59 +105,70 @@ def notify_windows(title: str, message: str) -> None:
     os.system(f'powershell -WindowStyle Hidden -Command "{ps_cmd}"')
 
 
-def fetch_url(url: str, method: str = "GET", timeout: int = 8) -> tuple[int, str]:
+def request_url(url: str, method: str = "GET", timeout: int = 8) -> tuple[int, str]:
     req = urllib.request.Request(
         url,
         method=method,
         headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LinkChecker/2.0",
-            "Accept": "*/*",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8",
         },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        status = getattr(resp, "status", 200)
+        code = getattr(resp, "status", 200)
         body = resp.read().decode("utf-8", errors="ignore") if method == "GET" else ""
-        return status, body
+        return code, body
 
 
-def probe_url(kind: str, full_url: str, msg: dict) -> str | None:
-    try:
-        code, _ = fetch_url(full_url, method="HEAD", timeout=6)
-        if code >= 400:
-            return msg["err_check"].format(kind=kind, code=code, url=full_url)
-        return None
-    except urllib.error.HTTPError as e:
-        if e.code in (403, 405):
-            try:
-                code, _ = fetch_url(full_url, method="GET", timeout=7)
-                if code >= 400:
-                    return msg["err_check"].format(kind=kind, code=code, url=full_url)
-                return None
-            except urllib.error.HTTPError as ge:
-                return msg["err_check"].format(kind=kind, code=ge.code, url=full_url)
-            except Exception as ge:
-                return msg["err_net"].format(kind=kind, url=full_url, err=ge)
-        return msg["err_check"].format(kind=kind, code=e.code, url=full_url)
-    except Exception as e:
-        return msg["err_net"].format(kind=kind, url=full_url, err=e)
+def verify_asset(kind: str, url: str, msg: dict) -> tuple[str | None, str | None]:
+    # Avval HEAD, keyin kerak bo'lsa GET bilan ikki marta tekshirib yolg'on xatoni kamaytiradi
+    for method in ("HEAD", "GET"):
+        try:
+            code, _ = request_url(url, method=method, timeout=7)
+            if code in REAL_BROKEN_CODES:
+                return msg["err_broken"].format(kind=kind, code=code, url=url), None
+            if code in BOT_BLOCK_CODES:
+                return None, msg["warn_bot"].format(kind=kind, code=code, url=url)
+            return None, None
+        except urllib.error.HTTPError as e:
+            if e.code in REAL_BROKEN_CODES:
+                if method == "HEAD":
+                    continue
+                return msg["err_broken"].format(kind=kind, code=e.code, url=url), None
+            if e.code in BOT_BLOCK_CODES:
+                return None, msg["warn_bot"].format(kind=kind, code=e.code, url=url)
+            return None, None
+        except Exception:
+            if method == "HEAD":
+                continue
+            return None, None
+    return None, None
 
 
-def check_real_target(target_url: str, msg: dict) -> tuple[str, list[str]]:
-    issues: list[str] = []
+def check_url_accurate(target_url: str, msg: dict) -> tuple[str, list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+
     if not target_url.startswith(("http://", "https://")):
         target_url = "https://" + target_url
 
     try:
-        status, html = fetch_url(target_url, method="GET", timeout=10)
-        if status >= 400:
-            issues.append(msg["err_http"].format(code=status, url=target_url))
-            return target_url, issues
+        code, html = request_url(target_url, method="GET", timeout=10)
+        if code in REAL_BROKEN_CODES:
+            errors.append(msg["err_page"].format(code=code, url=target_url))
+            return target_url, errors, warnings
+        if code in BOT_BLOCK_CODES:
+            warnings.append(msg["warn_bot"].format(kind="PAGE", code=code, url=target_url))
+            return target_url, errors, warnings
     except urllib.error.HTTPError as e:
-        issues.append(msg["err_http"].format(code=e.code, url=target_url))
-        return target_url, issues
+        if e.code in REAL_BROKEN_CODES:
+            errors.append(msg["err_page"].format(code=e.code, url=target_url))
+        else:
+            warnings.append(msg["warn_bot"].format(kind="PAGE", code=e.code, url=target_url))
+        return target_url, errors, warnings
     except Exception as e:
-        issues.append(msg["err_connect"].format(url=target_url, err=e))
-        return target_url, issues
+        errors.append(msg["err_net_page"].format(url=target_url, err=e))
+        return target_url, errors, warnings
 
     raw_links = re.findall(r'href=["\']([^"\']*)["\']', html, flags=re.I)
     raw_imgs = re.findall(r'src=["\']([^"\']*)["\']', html, flags=re.I)
@@ -170,38 +178,37 @@ def check_real_target(target_url: str, msg: dict) -> tuple[str, list[str]]:
 
     for link in raw_links:
         clean = link.strip()
-        if not clean or clean == "#" or clean.startswith(("mailto:", "tel:", "javascript:")):
-            issues.append(msg["err_invalid_link"].format(val=clean or "(empty)"))
+        if not clean or clean.startswith(("#", "mailto:", "tel:", "javascript:")):
             continue
-        full_url = urllib.parse.urljoin(target_url, clean)
-        if full_url.startswith(("http://", "https://")) and full_url not in seen:
-            seen.add(full_url)
-            tasks.append(("LINK", full_url))
+        full = urllib.parse.urljoin(target_url, clean)
+        if full.startswith(("http://", "https://")) and full not in seen:
+            seen.add(full)
+            tasks.append(("LINK", full))
 
     for img in raw_imgs:
         clean = img.strip()
-        if not clean:
-            issues.append(msg["err_empty_img"])
+        if not clean or clean.startswith("data:"):
             continue
-        if clean.startswith("data:"):
-            continue
-        full_url = urllib.parse.urljoin(target_url, clean)
-        if full_url.startswith(("http://", "https://")) and full_url not in seen:
-            seen.add(full_url)
-            tasks.append(("IMG", full_url))
+        full = urllib.parse.urljoin(target_url, clean)
+        if full.startswith(("http://", "https://")) and full not in seen:
+            seen.add(full)
+            tasks.append(("IMG", full))
 
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        futures = [pool.submit(probe_url, kind, url, msg) for kind, url in tasks]
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        futures = [pool.submit(verify_asset, kind, url, msg) for kind, url in tasks]
         for fut in as_completed(futures):
-            res = fut.result()
-            if res:
-                issues.append(res)
+            err, warn = fut.result()
+            if err:
+                errors.append(err)
+            if warn:
+                warnings.append(warn)
 
-    return target_url, issues
+    return target_url, errors, warnings
 
 
-def check_folder(folder_path: str, msg: dict) -> tuple[str, list[str]]:
-    issues: list[str] = []
+def check_folder_accurate(folder_path: str, msg: dict) -> tuple[str, list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
     remote_tasks: list[tuple[str, str]] = []
 
     for root, _, files in os.walk(folder_path):
@@ -215,23 +222,25 @@ def check_folder(folder_path: str, msg: dict) -> tuple[str, list[str]]:
             imgs = re.findall(r'src=["\']([^"\']*)["\']', content, flags=re.I)
             for img in imgs:
                 clean = img.strip()
-                if not clean:
-                    issues.append(msg["err_local_empty_img"].format(file=fname))
-                elif clean.startswith(("http://", "https://")):
+                if not clean or clean.startswith("data:"):
+                    continue
+                if clean.startswith(("http://", "https://")):
                     remote_tasks.append((f"IMG:{fname}", clean))
-                elif not clean.startswith("data:"):
+                else:
                     full_img = os.path.normpath(os.path.join(os.path.dirname(path), clean))
                     if not os.path.exists(full_img):
-                        issues.append(msg["err_local_img"].format(file=fname, img=clean))
+                        errors.append(msg["err_local_img"].format(file=fname, img=clean))
 
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        futures = [pool.submit(probe_url, kind, url, msg) for kind, url in remote_tasks]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(verify_asset, kind, url, msg) for kind, url in remote_tasks]
         for fut in as_completed(futures):
-            res = fut.result()
-            if res:
-                issues.append(res)
+            err, warn = fut.result()
+            if err:
+                errors.append(err)
+            if warn:
+                warnings.append(warn)
 
-    return folder_path, issues
+    return folder_path, errors, warnings
 
 
 def main() -> None:
@@ -279,12 +288,14 @@ def main() -> None:
         if not folder:
             print(msg["no_folder"])
             return
-        target, issues = check_folder(folder, msg)
+        target, errors, warnings = check_folder_accurate(folder, msg)
     else:
-        target, issues = check_real_target(target_raw, msg)
+        target, errors, warnings = check_url_accurate(target_raw, msg)
 
-    if not issues:
+    if not errors:
         print(msg["ok"].format(target=target))
+        if warnings:
+            print(f"({len(warnings)} ta bot-himoya/ogohlantirish bor, lekin xato emas)")
         return
 
     out_dir = os.path.join(BASE_DIR, "xatoalar")
@@ -293,16 +304,19 @@ def main() -> None:
     report_path = os.path.join(out_dir, f"report_{lang}_{stamp}.txt")
 
     with open(report_path, "w", encoding="utf-8") as f:
-        f.write(f"=== {msg['report_header']} ({lang.upper()}) ===\n")
+        f.write(f"=== {msg['header']} ===\n")
         f.write(f"{msg['target']}: {target}\n")
-        f.write(f"{msg['time']}: {datetime.now().isoformat(timespec='seconds')}\n")
-        f.write(f"{msg['total_issues']}: {len(issues)}\n\n")
-        f.write(f"{msg['issues_title']}\n")
-        for item in issues:
+        f.write(f"{msg['time']}: {datetime.now().isoformat(timespec='seconds')}\n\n")
+        f.write(f"{msg['errors']} ({len(errors)}):\n")
+        for item in errors:
             f.write(f"- {item}\n")
+        if warnings:
+            f.write(f"\n{msg['warnings']} ({len(warnings)}):\n")
+            for item in warnings:
+                f.write(f"- {item}\n")
 
-    print(msg["found"].format(count=len(issues), path=report_path))
-    notify_windows(msg["notif_title"], msg["notif_body"].format(count=len(issues)))
+    print(msg["found"].format(count=len(errors), path=report_path))
+    notify_windows(msg["notif_title"], msg["notif_body"].format(count=len(errors)))
 
 
 if __name__ == "__main__":
