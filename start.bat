@@ -42,7 +42,8 @@ set /p MODE_CHOICE="Rejim [1/2]: "
 
 if "%MODE_CHOICE%"=="2" (
     %PY_CMD% checker.py --lang "%LANG_CHOICE%" --check-state >nul 2>nul
-    start "" %PY_CMD% mascot.py
+    set "PYW_CMD=%PY_CMD:python=pythonw%"
+    start "" /b %PYW_CMD% mascot.py >nul 2>&1
     exit /b 0
 )
 
