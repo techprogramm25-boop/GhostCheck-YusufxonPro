@@ -33,11 +33,26 @@ def is_enabled() -> bool:
         return True
 
 
+def _resolve_pythonw() -> str:
+    py_exe = sys.executable or "python"
+    if py_exe.lower().endswith("python.exe"):
+        pyw = py_exe[:-10] + "pythonw.exe"
+        if os.path.exists(pyw):
+            return pyw
+    return py_exe
+
+
 def run_checker_async(target: str, lang: str) -> None:
-    py_cmd = sys.executable or "python"
-    args = [py_cmd, CHECKER_PY, "--lang", "2" if lang == "en" else "1", target]
-    creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    subprocess.Popen(args, cwd=BASE_DIR, creationflags=creation_flags)
+    py_exe = _resolve_pythonw()
+    args = [py_exe, CHECKER_PY, "--lang", "2" if lang == "en" else "1", target]
+    flags = 0
+    if os.name == "nt":
+        flags = (
+            subprocess.DETACHED_PROCESS
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_NO_WINDOW
+        )
+    subprocess.Popen(args, cwd=BASE_DIR, creationflags=flags, close_fds=True)
 
 
 class SteveMascot:
@@ -46,8 +61,8 @@ class SteveMascot:
         self.root = tk.Tk()
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
+        self.root.protocol("WM_DELETE_WINDOW", lambda: None)
 
-        # Transparent-like key color on Windows
         self.bg_key = "#010203"
         self.root.config(bg=self.bg_key)
         try:
@@ -65,7 +80,6 @@ class SteveMascot:
         )
         self.canvas.pack()
 
-        # Position at bottom-right
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
         self.base_x = sw - self.size - 28
@@ -77,6 +91,9 @@ class SteveMascot:
         self.moved = False
         self.tick = 0
 
+        self.menu = tk.Menu(self.root, tearoff=0)
+        self.rebuild_menu()
+
         self.draw_steve_meme(0)
 
         self.canvas.bind("<ButtonPress-1>", self.on_press)
@@ -86,17 +103,23 @@ class SteveMascot:
 
         self.animate()
 
+    def rebuild_menu(self) -> None:
+        self.menu.delete(0, "end")
+        scan_label = "Tekshirishni boshlash" if self.lang == "uz" else "Start scan"
+        exit_label = "Chiqish (Exit)" if self.lang == "uz" else "Exit"
+        self.menu.add_command(label=scan_label, command=self.open_prompt)
+        self.menu.add_separator()
+        self.menu.add_command(label=exit_label, command=self.root.destroy)
+
     def draw_steve_meme(self, bob: int) -> None:
         self.canvas.delete("all")
-        p = 6  # pixel block size
+        p = 6
         ox, oy = 16, 12 + bob
 
-        # Shadow
         self.canvas.create_oval(
             24, 82, 72, 92, fill="#000000", outline="", stipple="gray50"
         )
 
-        # Hair (dark brown)
         hair_coords = [
             (0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0),
             (0, 1), (7, 1),
@@ -107,22 +130,20 @@ class SteveMascot:
                 fill="#3b2314", outline=""
             )
 
-        # Face (Steve skin)
         for gy in range(1, 8):
             for gx in range(1, 7) if gy == 1 else range(0, 8):
                 color = "#d69e76"
                 if gy in (3, 4) and gx in (1, 2, 5, 6):
-                    color = "#ffffff" if gx in (1, 6) else "#3c5aa6"  # meme eyes
+                    color = "#ffffff" if gx in (1, 6) else "#3c5aa6"
                 if gy == 5 and gx in (3, 4):
-                    color = "#9e6b4b"  # nose
+                    color = "#9e6b4b"
                 if gy == 6 and gx in (2, 3, 4, 5):
-                    color = "#5c331c"  # mouth
+                    color = "#5c331c"
                 self.canvas.create_rectangle(
                     ox + gx * p, oy + gy * p, ox + (gx + 1) * p, oy + (gy + 1) * p,
                     fill=color, outline=""
                 )
 
-        # Mini badge: "SCAN"
         self.canvas.create_rectangle(
             18, 2, 78, 16, fill="#eab308", outline="#111827"
         )
@@ -151,8 +172,13 @@ class SteveMascot:
         if not self.moved:
             self.open_prompt()
 
-    def on_right_click(self, _event) -> None:
-        self.root.destroy()
+    def on_right_click(self, event) -> None:
+        self.lang = load_lang()
+        self.rebuild_menu()
+        try:
+            self.menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.menu.grab_release()
 
     def open_prompt(self) -> None:
         self.lang = load_lang()
