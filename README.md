@@ -1,15 +1,14 @@
-
-
-
 <div align="center">
 
 # 🔍 Link & Bug Checker (PRO)
 
 **Real-time ON/OFF scanner for 404 errors, broken links, and missing images across live websites and local folders.**
 
+🌐 **Language:** **English** | [🇺🇿 O‘zbekcha](README.uz.md)
+
 [![Python](https://img.shields.io/badge/Python-3.x-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
-[![Languages](https://img.shields.io/badge/Lang-UZB%20%7C%20ENG-EAB308?style=for-the-badge)](#language-selection)
+[![Languages](https://img.shields.io/badge/Lang-ENG%20%7C%20UZB-EAB308?style=for-the-badge)](README.uz.md)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](#license)
 
 </div>
@@ -36,10 +35,3 @@ link-checker/
 ├── checker.py    # Core scanner, parallel prober, and report writer
 ├── state.json    # Persisted state (enabled, lang) — auto-created
 └── xatoalar/     # Generated .txt issue reports
-
-🚀 Quick StartDownload the repository (Code → Download ZIP) and extract it.Double-click start.bat (Python is auto-detected).Choose a language: 1 (O‘zbekcha) or 2 (English).Enter a target URL (e.g. https://example.com) or leave blank / type no to scan a folder.🎛️ ControlsFile / CommandPurposestart.batChecks state, prompts for language, and runs the scanoff.batSets state to OFF; blocks future start.bat runson.batSets state to ON and launches the scanner
-
-⚠️ Requirements & Note
-OS: Windows 10 / 11
-
-Python: 3.x (no extra pip dependencies required)
