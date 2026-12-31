@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import ssl
 import sys
 import urllib.error
 import urllib.parse
@@ -36,6 +37,7 @@ MESSAGES = {
         "err_broken": "[{kind}] HTTP {code}: {url}",
         "err_local_img": "[IMG] {file} -> lokal fayl topilmadi: {img}",
         "warn_bot": "[{kind}] Himoya/cheklov (HTTP {code}): {url}",
+        "warn_www_ssl": "[SSL] '{orig}' sertifikati mos emas, lekin asosiy manzil '{alt}' ishlayapti.",
     },
     "en": {
         "enabled": "[ON] Plugin enabled.",
@@ -56,6 +58,7 @@ MESSAGES = {
         "err_broken": "[{kind}] HTTP {code}: {url}",
         "err_local_img": "[IMG] {file} -> missing local file: {img}",
         "warn_bot": "[{kind}] Protected/rate-limited (HTTP {code}): {url}",
+        "warn_www_ssl": "[SSL] Certificate mismatch for '{orig}', but root '{alt}' responds.",
     },
 }
 
@@ -105,7 +108,13 @@ def notify_windows(title: str, message: str) -> None:
     os.system(f'powershell -WindowStyle Hidden -Command "{ps_cmd}"')
 
 
-def request_url(url: str, method: str = "GET", timeout: int = 8) -> tuple[int, str]:
+def request_url(
+    url: str,
+    method: str = "GET",
+    timeout: int = 8,
+    insecure_ssl: bool = False,
+) -> tuple[int, str]:
+    ctx = ssl._create_unverified_context() if insecure_ssl else ssl.create_default_context()
     req = urllib.request.Request(
         url,
         method=method,
@@ -114,17 +123,16 @@ def request_url(url: str, method: str = "GET", timeout: int = 8) -> tuple[int, s
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
         code = getattr(resp, "status", 200)
         body = resp.read().decode("utf-8", errors="ignore") if method == "GET" else ""
         return code, body
 
 
 def verify_asset(kind: str, url: str, msg: dict) -> tuple[str | None, str | None]:
-    # Avval HEAD, keyin kerak bo'lsa GET bilan ikki marta tekshirib yolg'on xatoni kamaytiradi
     for method in ("HEAD", "GET"):
         try:
-            code, _ = request_url(url, method=method, timeout=7)
+            code, _ = request_url(url, method=method, timeout=7, insecure_ssl=False)
             if code in REAL_BROKEN_CODES:
                 return msg["err_broken"].format(kind=kind, code=code, url=url), None
             if code in BOT_BLOCK_CODES:
@@ -138,11 +146,32 @@ def verify_asset(kind: str, url: str, msg: dict) -> tuple[str | None, str | None
             if e.code in BOT_BLOCK_CODES:
                 return None, msg["warn_bot"].format(kind=kind, code=e.code, url=url)
             return None, None
+        except urllib.error.URLError as e:
+            reason_str = str(getattr(e, "reason", e))
+            if "CERTIFICATE_VERIFY_FAILED" in reason_str or "Hostname mismatch" in reason_str:
+                try:
+                    code, _ = request_url(url, method="GET", timeout=7, insecure_ssl=True)
+                    if code in REAL_BROKEN_CODES:
+                        return msg["err_broken"].format(kind=kind, code=code, url=url), None
+                    return None, msg["warn_bot"].format(kind=kind, code=code, url=url)
+                except Exception:
+                    return None, None
+            if method == "HEAD":
+                continue
+            return None, None
         except Exception:
             if method == "HEAD":
                 continue
             return None, None
     return None, None
+
+
+def _strip_www_url(url: str) -> str | None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.netloc.lower().startswith("www."):
+        new_netloc = parsed.netloc[4:]
+        return urllib.parse.urlunparse(parsed._replace(netloc=new_netloc))
+    return None
 
 
 def check_url_accurate(target_url: str, msg: dict) -> tuple[str, list[str], list[str]]:
@@ -152,23 +181,45 @@ def check_url_accurate(target_url: str, msg: dict) -> tuple[str, list[str], list
     if not target_url.startswith(("http://", "https://")):
         target_url = "https://" + target_url
 
+    active_url = target_url
+    html = ""
+
     try:
-        code, html = request_url(target_url, method="GET", timeout=10)
+        code, html = request_url(active_url, method="GET", timeout=10, insecure_ssl=False)
         if code in REAL_BROKEN_CODES:
-            errors.append(msg["err_page"].format(code=code, url=target_url))
-            return target_url, errors, warnings
+            errors.append(msg["err_page"].format(code=code, url=active_url))
+            return active_url, errors, warnings
         if code in BOT_BLOCK_CODES:
-            warnings.append(msg["warn_bot"].format(kind="PAGE", code=code, url=target_url))
-            return target_url, errors, warnings
+            warnings.append(msg["warn_bot"].format(kind="PAGE", code=code, url=active_url))
+            return active_url, errors, warnings
     except urllib.error.HTTPError as e:
         if e.code in REAL_BROKEN_CODES:
-            errors.append(msg["err_page"].format(code=e.code, url=target_url))
+            errors.append(msg["err_page"].format(code=e.code, url=active_url))
         else:
-            warnings.append(msg["warn_bot"].format(kind="PAGE", code=e.code, url=target_url))
-        return target_url, errors, warnings
+            warnings.append(msg["warn_bot"].format(kind="PAGE", code=e.code, url=active_url))
+        return active_url, errors, warnings
+    except urllib.error.URLError as e:
+        reason_str = str(getattr(e, "reason", e))
+        is_ssl_err = "CERTIFICATE_VERIFY_FAILED" in reason_str or "Hostname mismatch" in reason_str
+        alt_url = _strip_www_url(target_url) if is_ssl_err else None
+        if alt_url:
+            try:
+                code, html = request_url(alt_url, method="GET", timeout=10, insecure_ssl=False)
+                if code < 400:
+                    warnings.append(msg["warn_www_ssl"].format(orig=target_url, alt=alt_url))
+                    active_url = alt_url
+                else:
+                    errors.append(msg["err_page"].format(code=code, url=alt_url))
+                    return alt_url, errors, warnings
+            except Exception as alt_err:
+                errors.append(msg["err_net_page"].format(url=target_url, err=f"{e} | fallback: {alt_err}"))
+                return target_url, errors, warnings
+        else:
+            errors.append(msg["err_net_page"].format(url=target_url, err=e))
+            return target_url, errors, warnings
     except Exception as e:
-        errors.append(msg["err_net_page"].format(url=target_url, err=e))
-        return target_url, errors, warnings
+        errors.append(msg["err_net_page"].format(url=active_url, err=e))
+        return active_url, errors, warnings
 
     raw_links = re.findall(r'href=["\']([^"\']*)["\']', html, flags=re.I)
     raw_imgs = re.findall(r'src=["\']([^"\']*)["\']', html, flags=re.I)
@@ -180,7 +231,7 @@ def check_url_accurate(target_url: str, msg: dict) -> tuple[str, list[str], list
         clean = link.strip()
         if not clean or clean.startswith(("#", "mailto:", "tel:", "javascript:")):
             continue
-        full = urllib.parse.urljoin(target_url, clean)
+        full = urllib.parse.urljoin(active_url, clean)
         if full.startswith(("http://", "https://")) and full not in seen:
             seen.add(full)
             tasks.append(("LINK", full))
@@ -189,7 +240,7 @@ def check_url_accurate(target_url: str, msg: dict) -> tuple[str, list[str], list
         clean = img.strip()
         if not clean or clean.startswith("data:"):
             continue
-        full = urllib.parse.urljoin(target_url, clean)
+        full = urllib.parse.urljoin(active_url, clean)
         if full.startswith(("http://", "https://")) and full not in seen:
             seen.add(full)
             tasks.append(("IMG", full))
@@ -203,7 +254,7 @@ def check_url_accurate(target_url: str, msg: dict) -> tuple[str, list[str], list
             if warn:
                 warnings.append(warn)
 
-    return target_url, errors, warnings
+    return active_url, errors, warnings
 
 
 def check_folder_accurate(folder_path: str, msg: dict) -> tuple[str, list[str], list[str]]:
@@ -295,7 +346,7 @@ def main() -> None:
     if not errors:
         print(msg["ok"].format(target=target))
         if warnings:
-            print(f"({len(warnings)} ta bot-himoya/ogohlantirish bor, lekin xato emas)")
+            print(f"({len(warnings)} ta ogohlantirish/eslatma bor, lekin haqiqiy xato emas)")
         return
 
     out_dir = os.path.join(BASE_DIR, "xatoalar")
